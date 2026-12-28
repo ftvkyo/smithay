@@ -760,7 +760,9 @@ where
         match request {
             Request::GetOutput { id, output } => {
                 let obj = data_init.init(id, output);
-                state.color_management_state().output_objects.push(obj);
+                let objects = &mut state.color_management_state().output_objects;
+                objects.retain(|obj| obj.is_alive());
+                objects.push(obj);
             }
             Request::GetSurface { id, surface } => {
                 let already_attached = compositor::with_states(&surface, |states| {
@@ -846,6 +848,7 @@ where
                 // know about.
                 make_failed_description(
                     image_description,
+                    wp_image_description_v1::Cause::Unsupported,
                     "image description references are not supported",
                     data_init,
                 );
@@ -874,9 +877,16 @@ where
         use wp_color_management_output_v1::Request;
         match request {
             Request::GetImageDescription { image_description } => {
-                let desc = Output::from_resource(self)
-                    .map(|output| state.description_for_output(&output))
-                    .unwrap_or(ImageDescription::SRGB);
+                let Some(output) = Output::from_resource(self) else {
+                    make_failed_description(
+                        image_description,
+                        wp_image_description_v1::Cause::NoOutput,
+                        "the output is gone",
+                        data_init,
+                    );
+                    return;
+                };
+                let desc = state.description_for_output(&output);
                 make_ready_description(state, image_description, desc, data_init);
             }
             Request::Destroy => {}
@@ -1290,6 +1300,7 @@ where
                     if exceeds_gamut || exceeds_luminance {
                         make_failed_description(
                             image_description,
+                            wp_image_description_v1::Cause::Unsupported,
                             "target color volume exceeds the primary color volume \
                              (extended_target_volume is not supported)",
                             data_init,
@@ -1387,17 +1398,18 @@ fn make_ready_description<D>(
     }
 }
 
-/// Initializes a `wp_image_description_v1` that immediately fails gracefully with the
-/// `unsupported` cause; the object never becomes ready and can only be destroyed.
+/// Initializes a `wp_image_description_v1` that immediately fails gracefully with the given
+/// `cause`; the object never becomes ready and can only be destroyed.
 fn make_failed_description<D>(
     image_description: New<WpImageDescriptionV1>,
+    cause: wp_image_description_v1::Cause,
     msg: &str,
     data_init: &mut DataInit<'_, D>,
 ) where
     D: Dispatch<WpImageDescriptionV1, ImageDescriptionData> + 'static,
 {
     let image = data_init.init(image_description, ImageDescriptionData { desc: None });
-    image.failed(wp_image_description_v1::Cause::Unsupported, msg.into());
+    image.failed(cause, msg.into());
 }
 
 #[cfg(test)]
